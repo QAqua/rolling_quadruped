@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>Gaussian Wave Chart.js</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { margin: 24px; background: #fff; }
+    .wrap { max-width: 1100px; height: 480px; margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap"><canvas id="waveChart"></canvas></div>
+  <script>
+    // 高斯基底：amp 正為峰、負為谷；w 控寬度，c 控位置
+    const gauss = (x, amp, c, w) => amp * Math.exp(-Math.pow((x - c) / w, 2));
+
+    const terms = [
+      { amp: -32, c: 12, w: 12 }, // 1.BP 谷
+      { amp:  26, c: 39, w: 14 }, // 1.BC 左峰
+      { amp: -34, c: 63, w: 11 }, // 3.BP 右谷
+      { amp:  34, c: 96, w: 15 }  // 4.SC 右峰（高於左峰）
+    ];
+
+    const samples = [];
+    for (let x = 0; x <= 100; x += 0.25) {
+      const base = 44 + 0.26 * x; // 整體右傾上升
+      const y = terms.reduce((acc, t) => acc + gauss(x, t.amp, t.c, t.w), base);
+      samples.push({ x, y });
+    }
+
+    const yAt = (x) => {
+      const i = Math.min(samples.length - 1, Math.max(0, Math.round(x * 4)));
+      return samples[i].y;
+    };
+
+    const markers = [
+      { x: 12, tag: '1.BP', color: '#00a8e8', dx: 0,   dy: 24 }, 
+	  { x: 17, tag: '2.SP', color: '#9b5de5', dx: 6,   dy: 15 }, 
+      { x: 35, tag: '2.SC', color: '#2ec4b6', dx: -18, dy: -16 },
+      { x: 40, tag: '1.BC', color: '#e63946', dx: -14, dy: 24 },
+      { x: 63, tag: '3.BP', color: '#00a8e8', dx: 0,   dy: 24 },
+      { x: 69, tag: '4.SP', color: '#9b5de5', dx: 8,   dy: 20 },
+      { x: 90, tag: '3.BC', color: '#e63946', dx: -18, dy: -14 },
+      { x: 96, tag: '4.SC', color: '#2ec4b6', dx: -10, dy: -22 }
+    ];
+	// 沿用上一版的 gauss、terms、samples 與 yAt(x)
+	const markerCoords = [
+	  { x: 12, y: yAt(12), tag: '1.BP', color: '#00a8e8', dx: 0,   dy: 24 },
+	  { x: 17, y: yAt(17), tag: '2.SP', color: '#9b5de5', dx: 6,   dy: 15 },
+	  { x: 35, y: yAt(35), tag: '2.SC', color: '#2ec4b6', dx: -18, dy: -16 },
+	  { x: 40, y: yAt(40), tag: '1.BC', color: '#e63946', dx: -14, dy: 24 },
+	  { x: 63, y: yAt(63), tag: '3.BP', color: '#00a8e8', dx: 0,   dy: 24 },
+	  { x: 69, y: yAt(69), tag: '4.SP', color: '#9b5de5', dx: 8,   dy: 20 },
+	  { x: 90, y: yAt(90), tag: '3.BC', color: '#e63946', dx: -18, dy: -14 },
+	  { x: 96, y: yAt(96), tag: '4.SC', color: '#2ec4b6', dx: -10, dy: -22 }
+	];
+
+	const tagLayerPlugin = {
+	  id: 'tagLayer',
+	  afterDatasetsDraw(chart) {
+		const { ctx } = chart;
+		const meta = chart.getDatasetMeta(1); // 第 2 個 dataset = 描點 layer
+		ctx.save();
+		ctx.font = '600 13px system-ui, sans-serif';
+		ctx.textAlign = 'center';
+		meta.data.forEach((el, i) => {
+		  const m = markerCoords[i];
+		  ctx.fillStyle = m.color;
+		  ctx.fillText(m.tag, el.x + m.dx, el.y + m.dy);
+		});
+		ctx.restore();
+	  }
+	};
+	
+    const overlayPlugin = {
+      id: 'overlayPlugin',
+      afterDatasetsDraw(chart) {
+        const { ctx, scales: { x: xScale, y: yScale } } = chart;
+        ctx.save();
+        ctx.font = '600 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        markers.forEach((m) => {
+          const px = xScale.getPixelForValue(m.x);
+          const py = yScale.getPixelForValue(yAt(m.x));
+          ctx.strokeStyle = '#111';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(px - 4, py - 10);
+          ctx.lineTo(px + 4, py + 10);
+          ctx.stroke();
+          ctx.fillStyle = m.color;
+          ctx.fillText(m.tag, px + m.dx, py + m.dy);
+        });
+        ctx.restore();
+      }
+    };
+
+    new Chart(document.getElementById('waveChart'), {
+      type: 'line',
+      data: {
+        <!-- datasets: [{ -->
+          <!-- data: samples, -->
+          <!-- borderColor: '#111', -->
+          <!-- borderWidth: 2, -->
+          <!-- pointRadius: 0, -->
+          <!-- tension: 0 -->
+        <!-- }] -->
+		// datasets 改成兩層：0 = 高斯曲線，1 = 描點 layer
+		datasets: [
+		  {
+			data: samples,
+			borderColor: '#111',
+			borderWidth: 2,
+			pointRadius: 0,
+			tension: 0
+		  },
+		  {
+			type: 'scatter', // 或 line + showLine: false
+			data: markerCoords,
+			pointRadius: 5,
+			pointHoverRadius: 7,
+			pointBorderWidth: 2,
+			pointBorderColor: '#111',
+			pointBackgroundColor: markerCoords.map((m) => m.color)
+		  }
+		]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        parsing: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { type: 'linear', display: false, min: 0, max: 100 },
+          y: { type: 'linear', display: false, min: 10, max: 120 }
+        }
+      },
+      plugins: [overlayPlugin]
+    });
+  </script>
+</body>
+</html>

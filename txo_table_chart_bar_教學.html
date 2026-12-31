@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TXO 鐵鷹策略損益模擬器（滑桿表格＋右下即時圖）</title>
+  <style>
+    /* 設計符記（CSS Variables）：集中管理顏色與邊框，方便日後換主題 */
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #16202a;
+      --muted: #5c6b7a;
+      --line: #d9e2ec;
+      --accent: #1d4ed8;
+      --shield-bg: #eff6ff;
+      --shield-bd: #2563eb;
+      --pos: #0f766e;
+      --neg: #b91c1c;
+    }
+
+    /* 讓所有元素的寬度計算包含 padding 與 border，避免排版爆版 */
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    /* 主容器：垂直堆疊各個面板 */
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    /* 四隻腳卡片：桌機 4 欄等寬 */
+    .legs-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .leg {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: #fcfdff;
+    }
+    /* 保護腳（Long Put / Long Call）用藍色外框凸顯 */
+    .leg.shield {
+      background: var(--shield-bg);
+      border: 2px solid var(--shield-bd);
+    }
+    .leg-title { font-weight: 700; font-size: 13px; margin-bottom: 6px; display: flex; justify-content: space-between; }
+    .leg-inputs { display: flex; gap: 6px; }
+    .leg-inputs label { flex: 1; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+
+    /* 履約價滑桿區塊 */
+    .strike-bar { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+    .strike-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+    input[type="range"] {
+      width: 100%;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    input[type="number"], button {
+      font: inherit;
+      padding: 5px 7px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #fff;
+      color: var(--text);
+      width: 100%;
+    }
+    button {
+      width: auto;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    /* 基準參數列 */
+    .base-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .base-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+    .base-row input { width: 92px; }
+    .range-pill { font-weight: 600; color: var(--text); margin-left: auto; }
+
+    /* 下半部雙欄：左表格、右（摘要 + SVG 圖） */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 12px;
+      align-items: start;
+    }
+    .right-col { display: flex; flex-direction: column; gap: 12px; }
+
+    /* 表格捲動容器與表頭固定 */
+    .table-wrap {
+      max-height: 540px;
+      overflow-y: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums; /* 等寬數字，避免跳動時欄位晃動 */
+    }
+    th, td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+    }
+    th:first-child, td:first-child,
+    th:last-child, td:last-child { text-align: left; }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: #f1f5f9;
+      font-weight: 700;
+      z-index: 1;
+    }
+
+    /* 關鍵點位高亮：履約價/損益兩平用藍底，參考上下緣用黃底 */
+    tr.key-row { background: #eff6ff; font-weight: 600; }
+    tr.band-row { background: #fefce8; }
+
+    .summary-text p { margin: 6px 0; line-height: 1.55; }
+    .pos { color: var(--pos); font-weight: 700; }
+    .neg { color: var(--neg); font-weight: 700; }
+    .muted { color: var(--muted); }
+
+    .chart-title { font-size: 13px; font-weight: 700; margin-bottom: 6px; display: flex; justify-content: space-between; }
+    svg#payoffSvg { width: 100%; height: 220px; display: block; background: #fcfdff; border: 1px solid var(--line); border-radius: 8px; }
+
+    /* 窄螢幕自適應：四隻腳改 2x2，下半部改單欄 */
+    @media (max-width: 860px) {
+      .legs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .bottom-grid { grid-template-columns: 1fr; }
+      .range-pill { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- 1. 四隻腳設定區：每隻腳包含履約價數字框、權利金、以及 range 滑桿 -->
+    <div class="panel">
+      <div class="legs-grid">
+        <div class="leg shield">
+          <div class="leg-title"><span>🛡️ Long Put (保護下緣)</span><span>買進</span></div>
+          <div class="leg-inputs">
+            <label>履約價<input id="lpK" type="number" value="33200" step="100"></label>
+            <label>權利金<input id="lpP" type="number" value="45" step="1"></label>
+          </div>
+          <div class="strike-bar">
+            <input id="lpKRange" type="range" min="28000" max="48000" step="100" value="33200">
+            <div class="strike-meta"><span id="lpKMin">28,000</span><span id="lpKMax">48,000</span></div>
+          </div>
+        </div>
+        <div class="leg">
+          <div class="leg-title"><span>Short Put</span><span>賣出</span></div>
+          <div class="leg-inputs">
+            <label>履約價<input id="spK" type="number" value="33700" step="100"></label>
+            <label>權利金<input id="spP" type="number" value="95" step="1"></label>
+          </div>
+          <div class="strike-bar">
+            <input id="spKRange" type="range" min="28000" max="48000" step="100" value="33700">
+            <div class="strike-meta"><span id="spKMin">28,000</span><span id="spKMax">48,000</span></div>
+          </div>
+        </div>
+        <div class="leg">
+          <div class="leg-title"><span>Short Call</span><span>賣出</span></div>
+          <div class="leg-inputs">
+            <label>履約價<input id="scK" type="number" value="42300" step="100"></label>
+            <label>權利金<input id="scP" type="number" value="90" step="1"></label>
+          </div>
+          <div class="strike-bar">
+            <input id="scKRange" type="range" min="28000" max="48000" step="100" value="42300">
+            <div class="strike-meta"><span id="scKMin">28,000</span><span id="scKMax">48,000</span></div>
+          </div>
+        </div>
+        <div class="leg shield">
+          <div class="leg-title"><span>🛡️ Long Call (保護上緣)</span><span>買進</span></div>
+          <div class="leg-inputs">
+            <label>履約價<input id="lcK" type="number" value="42800" step="100"></label>
+            <label>權利金<input id="lcP" type="number" value="40" step="1"></label>
+          </div>
+          <div class="strike-bar">
+            <input id="lcKRange" type="range" min="28000" max="48000" step="100" value="42800">
+            <div class="strike-meta"><span id="lcKMin">28,000</span><span id="lcKMax">48,000</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. 基準參數與參考區間套用列 -->
+    <div class="panel base-row">
+      <label>前日收盤<input id="spot" type="number" value="38000" step="50"></label>
+      <label>VIX<input id="vix" type="number" value="38.77" step="0.01"></label>
+      <label>自訂收斂係數<input id="factor" type="number" value="0.288675" step="0.01"></label>
+      <label>表格間距<input id="stepSize" type="number" value="500" step="100" min="50"></label>
+      <button id="applyBtn" type="button">套用參考區間</button>
+      <span class="range-pill" id="rangeText">上下緣：-- ～ --</span>
+    </div>
+
+    <!-- 3. 損益結果區：左側明細表，右側摘要 + 即時 SVG 曲線 -->
+    <div class="bottom-grid">
+      <div class="panel">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>到期指數</th>
+                <th>點數損益</th>
+                <th>金額損益 (TWD)</th>
+                <th>關鍵標記</th>
+              </tr>
+            </thead>
+            <tbody id="payoffTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="right-col">
+        <div class="panel summary-text" id="summaryBox"></div>
+        <div class="panel">
+          <div class="chart-title">
+            <span>到期損益曲線（即時）</span>
+            <span class="muted" id="chartBounds">--</span>
+          </div>
+          <svg id="payoffSvg" viewBox="0 0 460 220" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // TXO 每點價值 50 元新台幣
+    const MULT = 50;
+
+    // 履約價欄位（各自都有對應的 *Range 滑桿）與其他參數欄位
+    const strikeKeys = ["lpK", "spK", "scK", "lcK"];
+    const otherIds = ["lpP", "spP", "scP", "lcP", "spot", "vix", "factor", "stepSize"];
+
+    // 集中快取 DOM 元素，避免每次 render 都重複 querySelector
+    const el = {};
+    strikeKeys.forEach(k => {
+      el[k] = document.getElementById(k);
+      el[k + "Range"] = document.getElementById(k + "Range");
+    });
+    otherIds.forEach(id => { el[id] = document.getElementById(id); });
+
+    // 統一取值並轉數字；空值或 NaN 時回傳 0 避免算式炸掉
+    function val(id) { return parseFloat(el[id].value) || 0; }
+
+    // 依前日收盤動態更新四條滑桿的上下限（收盤 ±10,000 點）
+    function syncStrikeBounds() {
+      const spot = Math.round(val("spot") / 100) * 100 || 38000;
+      const min = Math.max(1000, spot - 10000);
+      const max = spot + 10000;
+      strikeKeys.forEach(k => {
+        const rng = el[k + "Range"];
+        rng.min = min;
+        rng.max = max;
+        document.getElementById(k + "Min").textContent = min.toLocaleString();
+        document.getElementById(k + "Max").textContent = max.toLocaleString();
+      });
+    }
+
+    // 防交叉限制：維持 Long Put <= Short Put <= Short Call <= Long Call，並同步數字框與滑桿
+    function clampStrikes(changedKey) {
+      let lpK = val("lpK"), spK = val("spK"), scK = val("scK"), lcK = val("lcK");
+      if (lpK > spK) {
+        if (changedKey === "lpK") spK = lpK;
+        else lpK = spK;
+      }
+      if (scK > lcK) {
+        if (changedKey === "scK") lcK = scK;
+        else scK = lcK;
+      }
+      if (spK > scK) {
+        if (changedKey === "spK") { scK = spK; if (lcK < scK) lcK = scK; }
+        else if (changedKey === "scK") { spK = scK; if (lpK > spK) lpK = spK; }
+      }
+      const map = { lpK, spK, scK, lcK };
+      strikeKeys.forEach(k => {
+        el[k].value = map[k];
+        el[k + "Range"].value = map[k];
+      });
+    }
+
+    // 計算參考波動區間：Spot * (VIX/100) * 收斂係數
+    function calcBand() {
+      const spot = val("spot");
+      const vixPct = val("vix") / 100;
+      const k = val("factor");
+      const move = spot * vixPct * k;
+      return { move, low: spot - move, high: spot + move };
+    }
+
+    // 計算單一點位 s 的到期點數損益（買進為正、賣出取負）
+    function payoffPtsAt(s, lpK, lpP, spK, spP, scK, scP, lcK, lcP) {
+      const lp = Math.max(lpK - s, 0) - lpP;
+      const sp = -(Math.max(spK - s, 0) - spP);
+      const sc = -(Math.max(s - scK, 0) - scP);
+      const lc = Math.max(s - lcK, 0) - lcP;
+      return lp + sp + sc + lc;
+    }
+
+    // 跳脫 XML 字元，避免點位字串誤觸 SVG 標籤解析
+    function escapeXml(str) {
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    // 用 SVG 重畫損益曲線；利用 clipPath 把 y=0 以上切綠色、以下切紅色
+    function renderSvgChart(points, low, high, strikes) {
+      const svg = document.getElementById("payoffSvg");
+      const W = 460, H = 220;
+      const pad = { l: 54, r: 14, t: 16, b: 26 };
+      const cw = W - pad.l - pad.r;
+      const ch = H - pad.t - pad.b;
+
+      const minS = points[0].s;
+      const maxS = points[points.length - 1].s;
+      const ys = points.map(p => p.twd);
+      const rawMin = Math.min(0, ...ys);
+      const rawMax = Math.max(0, ...ys);
+      const spanY = Math.max(rawMax - rawMin, 1);
+      const minY = rawMin - spanY * 0.08;
+      const maxY = rawMax + spanY * 0.08;
+
+      // 線性比例尺：將指數點位 / 台幣損益映射到 SVG 像素座標
+      const xScale = s => pad.l + ((s - minS) / Math.max(maxS - minS, 1)) * cw;
+      const yScale = y => pad.t + (1 - (y - minY) / (maxY - minY)) * ch;
+
+      const y0 = yScale(0);
+      const xLow = xScale(low);
+      const xHigh = xScale(high);
+      const bandLeft = Math.max(pad.l, Math.min(xLow, xHigh));
+      const bandRight = Math.min(pad.l + cw, Math.max(xLow, xHigh));
+
+      const polyPts = points.map(p => `${xScale(p.s).toFixed(1)},${yScale(p.twd).toFixed(1)}`).join(" ");
+      const posClipId = "clipPos";
+      const negClipId = "clipNeg";
+
+      // 四隻腳履約價垂直參考線
+      const strikeLines = strikes.map(st => {
+        const x = xScale(st.k);
+        if (x < pad.l || x > pad.l + cw) return "";
+        return `<line x1="${x.toFixed(1)}" y1="${pad.t}" x2="${x.toFixed(1)}" y2="${pad.t + ch}" stroke="#94a3b8" stroke-dasharray="3,3" stroke-width="1" />`;
+      }).join("");
+
+      // Y 軸水平格線與千位標籤
+      const yLabels = [rawMin, 0, rawMax].map(v => {
+        const y = yScale(v);
+        return `
+          <line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${pad.l + cw}" y2="${y.toFixed(1)}" stroke="${v === 0 ? '#64748b' : '#e2e8f0'}" stroke-width="${v === 0 ? 1.2 : 0.8}" />
+          <text x="${pad.l - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#5c6b7a">${Math.round(v / 1000)}k</text>
+        `;
+      }).join("");
+
+      // 參考波動區間底色與上下緣標線
+      const bandRect = bandRight > bandLeft
+        ? `<rect x="${bandLeft.toFixed(1)}" y="${pad.t}" width="${(bandRight - bandLeft).toFixed(1)}" height="${ch}" fill="rgba(37,99,235,0.10)" />`
+        : "";
+
+      const bandLines = [low, high].map((v, idx) => {
+        const x = xScale(v);
+        if (x < pad.l || x > pad.l + cw) return "";
+        return `
+          <line x1="${x.toFixed(1)}" y1="${pad.t}" x2="${x.toFixed(1)}" y2="${pad.t + ch}" stroke="#2563eb" stroke-dasharray="4,3" stroke-width="1.2" />
+          <text x="${(x + 3).toFixed(1)}" y="${pad.t + 11}" font-size="10" fill="#1d4ed8">${idx === 0 ? "下緣" : "上緣"}</text>
+        `;
+      }).join("");
+
+      svg.innerHTML = `
+        <defs>
+          <clipPath id="${posClipId}">
+            <rect x="${pad.l}" y="${pad.t}" width="${cw}" height="${Math.max(0, y0 - pad.t)}" />
+          </clipPath>
+          <clipPath id="${negClipId}">
+            <rect x="${pad.l}" y="${Math.min(pad.t + ch, y0)}" width="${cw}" height="${Math.max(0, pad.t + ch - y0)}" />
+          </clipPath>
+        </defs>
+        ${bandRect}
+        ${yLabels}
+        ${strikeLines}
+        ${bandLines}
+        <polyline fill="rgba(15,118,110,0.16)" stroke="#0f766e" stroke-width="2" clip-path="url(#${posClipId})" points="${pad.l},${y0.toFixed(1)} ${polyPts} ${pad.l + cw},${y0.toFixed(1)}" />
+        <polyline fill="rgba(185,28,28,0.16)" stroke="#b91c1c" stroke-width="2" clip-path="url(#${negClipId})" points="${pad.l},${y0.toFixed(1)} ${polyPts} ${pad.l + cw},${y0.toFixed(1)}" />
+        <text x="${pad.l}" y="${H - 8}" font-size="10" fill="#5c6b7a">${escapeXml(minS.toLocaleString())}</text>
+        <text x="${pad.l + cw}" y="${H - 8}" text-anchor="end" font-size="10" fill="#5c6b7a">${escapeXml(maxS.toLocaleString())}</text>
+      `;
+
+      document.getElementById("chartBounds").textContent =
+        `${minS.toLocaleString()} ～ ${maxS.toLocaleString()}`;
+    }
+
+    // 核心渲染管線：同步算摘要、合併表格點位、更新 SVG 曲線
+    function render() {
+      const lpK = val("lpK"), lpP = val("lpP");
+      const spK = val("spK"), spP = val("spP");
+      const scK = val("scK"), scP = val("scP");
+      const lcK = val("lcK"), lcP = val("lcP");
+      const step = Math.max(50, Math.round(val("stepSize")) || 500);
+      const { move, low, high } = calcBand();
+
+      document.getElementById("rangeText").textContent =
+        `上下緣 (±${Math.round(move)}點)：${Math.round(low)} ～ ${Math.round(high)}`;
+
+      // 策略核心指標（單口）
+      const netCreditPts = (spP + scP) - (lpP + lcP);
+      const netCredit = netCreditPts * MULT;
+      const putWidth = Math.max(spK - lpK, 0);
+      const callWidth = Math.max(lcK - scK, 0);
+      const maxWidth = Math.max(putWidth, callWidth);
+      const maxLoss = (maxWidth - netCreditPts) * MULT;
+      const beLow = spK - netCreditPts;
+      const beHigh = scK + netCreditPts;
+      const rr = maxLoss > 0 ? (netCredit / maxLoss).toFixed(2) : "—";
+      const lossPerYuan = (netCredit > 0 && maxLoss > 0)
+        ? `（相當於賺 1 元要負擔 ${(maxLoss / netCredit).toFixed(2)} 元虧損）`
+        : "";
+
+      document.getElementById("summaryBox").innerHTML = `
+        <p><strong>淨權利金：</strong><span class="${netCredit >= 0 ? "pos" : "neg"}">${Math.round(netCredit).toLocaleString()} 元</span>（${netCreditPts.toFixed(1)} 點）</p>
+        <p><strong>最大獲利：</strong><span class="pos">${Math.round(netCredit).toLocaleString()} 元</span></p>
+        <p><strong>最大虧損：</strong><span class="neg">${Math.round(-maxLoss).toLocaleString()} 元</span></p>
+        <p><strong>損益兩平點：</strong>${beLow.toFixed(0)} ～ ${beHigh.toFixed(0)}（±${Math.abs(netCreditPts).toFixed(1)} 點）</p>
+        <p><strong>風險報酬比：</strong>${rr}${lossPerYuan}</p>
+      `;
+
+      // 用 Map 去重並合併「等距點位」與「履約價／損益兩平／參考上下緣」
+      const minS = Math.floor((Math.min(lpK, low) - 1000) / step) * step;
+      const maxS = Math.ceil((Math.max(lcK, high) + 1000) / step) * step;
+      const pointMap = new Map();
+
+      function addTag(s, tag, type = "") {
+        const key = Math.round(s);
+        if (!pointMap.has(key)) pointMap.set(key, { tags: [], type: "" });
+        const item = pointMap.get(key);
+        if (tag && !item.tags.includes(tag)) item.tags.push(tag);
+        if (type === "key") item.type = "key";
+        else if (type === "band" && item.type !== "key") item.type = "band";
+      }
+
+      for (let s = minS; s <= maxS; s += step) addTag(s, "");
+      addTag(lpK, "Long Put", "key");
+      addTag(spK, "Short Put", "key");
+      addTag(scK, "Short Call", "key");
+      addTag(lcK, "Long Call", "key");
+      addTag(beLow, "下損益兩平", "key");
+      addTag(beHigh, "上損益兩平", "key");
+      addTag(low, "參考下緣", "band");
+      addTag(high, "參考上緣", "band");
+
+      const sortedPoints = Array.from(pointMap.keys()).sort((a, b) => a - b);
+      const chartPoints = [];
+      const rowsHtml = sortedPoints.map(s => {
+        const pts = payoffPtsAt(s, lpK, lpP, spK, spP, scK, scP, lcK, lcP);
+        const twd = pts * MULT;
+        chartPoints.push({ s, twd });
+        const cls = twd > 0.01 ? "pos" : (twd < -0.01 ? "neg" : "muted");
+        const meta = pointMap.get(s);
+        const trCls = meta.type === "key" ? "key-row" : (meta.type === "band" ? "band-row" : "");
+        return `
+          <tr class="${trCls}">
+            <td>${s.toLocaleString()}</td>
+            <td class="${cls}">${pts.toFixed(1)}</td>
+            <td class="${cls}">${Math.round(twd).toLocaleString()}</td>
+            <td class="muted">${meta.tags.join("、")}</td>
+          </tr>
+        `;
+      }).join("");
+
+      document.getElementById("payoffTableBody").innerHTML = rowsHtml;
+      renderSvgChart(chartPoints, low, high, [
+        { k: lpK }, { k: spK }, { k: scK }, { k: lcK }
+      ]);
+    }
+
+    // 綁定四條履約價的雙向事件（用 input 確保拖曳當下就重算）
+    strikeKeys.forEach(k => {
+      el[k + "Range"].addEventListener("input", () => {
+        el[k].value = el[k + "Range"].value;
+        clampStrikes(k);
+        render();
+      });
+      el[k].addEventListener("input", () => {
+        el[k + "Range"].value = el[k].value;
+        clampStrikes(k);
+        render();
+      });
+    });
+
+    // 綁定權利金、收盤價、VIX、收斂係數與表格間距
+    otherIds.forEach(id => {
+      el[id].addEventListener("input", () => {
+        if (id === "spot") syncStrikeBounds();
+        render();
+      });
+    });
+
+    // 按鈕：將 Short Put/Call 對齊參考區間上下緣，保護腳各向外退 500 點
+    document.getElementById("applyBtn").addEventListener("click", () => {
+      syncStrikeBounds();
+      const { low, high } = calcBand();
+      const sp = Math.round(low / 100) * 100;
+      const sc = Math.round(high / 100) * 100;
+      el.spK.value = sp;
+      el.lpK.value = sp - 500;
+      el.scK.value = sc;
+      el.lcK.value = sc + 500;
+      strikeKeys.forEach(k => { el[k + "Range"].value = el[k].value; });
+      clampStrikes("spK");
+      render();
+    });
+
+    // 首次載入初始化
+    syncStrikeBounds();
+    render();
+  </script>
+</body>
+</html> 
